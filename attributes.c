@@ -80,15 +80,16 @@ FileAttributes *read_attributes(FILE *input)
             ssize_t size = fgetxattr(fd, a->name, NULL, 0);
 #endif
             if (size < 0) goto failed;
-            a->size = (size_t)size;
-            a->value = malloc(a->size ? a->size : 1);
+            size_t capacity = size ? (size_t)size : 1; /* Zero queries size only. */
+            a->value = malloc(capacity);
             if (!a->value) goto failed;
 #if defined(__APPLE__)
-            size = fgetxattr(fd, a->name, a->value, a->size, 0, 0);
+            size = fgetxattr(fd, a->name, a->value, capacity, 0, 0);
 #else
-            size = fgetxattr(fd, a->name, a->value, a->size);
+            size = fgetxattr(fd, a->name, a->value, capacity);
 #endif
             if (size < 0) goto failed;
+            if ((size_t)size > capacity) { errno = ERANGE; goto failed; }
             a->size = (size_t)size;
             pos += (size_t)(end - (names + pos)) + 1;
         }

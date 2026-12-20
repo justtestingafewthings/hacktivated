@@ -4,6 +4,41 @@
 
 static unsigned width(uint16_t h) { return (h & 0xf800) >= 0xe800 ? 4 : 2; }
 
+static int thumb_preserves(uint16_t h, uint16_t l, unsigned reg)
+{
+    unsigned rd = h & 7, rt = (h >> 8) & 7;
+    if (h < 0x2000) return rd != reg;
+    if (h < 0x4000) return (h & 0xf800) == 0x2800 || rt != reg;
+    if (h < 0x4400) {
+        unsigned op = (h >> 6) & 15;
+        return op == 8 || op == 10 || op == 11 || rd != reg; /* TST, CMP, CMN */
+    }
+    if (h < 0x4700) {
+        rd |= (h >> 4) & 8;
+        return (h & 0xff00) == 0x4500 || (rd != 15 && rd != reg);
+    }
+    if (h < 0x4800) return 0;
+    if (h < 0x5000) return rt != reg;
+    if (h < 0x6000) return h < 0x5600 || rd != reg;
+    if (h < 0x9000) return !(h & 0x800) || rd != reg;
+    if (h < 0xb000) return h < 0x9800 || rt != reg;
+    if ((h & 0xff00) == 0xb200 || (h & 0xff00) == 0xba00) return rd != reg;
+    if ((h & 0xfe00) == 0xb400 || (h & 0xff00) == 0xb000) return reg != 13;
+    unsigned listed = (h & 0xff) & (1u << reg);
+    if ((h & 0xff00) == 0xbc00) return reg != 13 && !listed;
+    if ((h & 0xff00) == 0xbf00) return 1;
+    if ((h & 0xf000) == 0xc000) return rt != reg && (!(h & 0x800) || !listed);
+
+    if ((h & 0xfe00) == 0xea00 || ((h & 0xf800) == 0xf000 && !(l & 0x8000)))
+        return ((l >> 8) & 15) != reg;
+    if ((h & 0xfe00) == 0xf800) {
+        unsigned base = h & 15, dest = l >> 12;
+        if (base != 15 && !(h & 0x80) && (l & 0x900) == 0x900 && base == reg) return 0;
+        return !(h & 0x10) || (dest != 15 && dest != reg);
+    }
+    return 0;
+}
+
 static void ref_value(Image *im, uint32_t target, Ref *refs, size_t capacity,
                       size_t *count, uint32_t pc, uint32_t start, uint32_t v,
                       unsigned reg, unsigned thumb)
@@ -85,19 +120,26 @@ size_t references(Image *im, uint32_t target, Ref *refs, size_t capacity)
             } else if ((a & 0xff00) == 0x4400 && ((a & 7) | ((a >> 4) & 8)) == reg && ((a >> 3) & 15) == 15) {
                 ref_value(im, target, refs, capacity, &count, next, origin, value + next + 4, reg, 1);
                 break;
-            } else if ((a & 0xf800) == 0xe000 || (a & 0xf000) == 0xd000 ||
-                       ((a & 0xf800) == 0xf000 && (b & 0x8000))) break;
-            else if (((a & 0xf800) == 0x4800 && ((a >> 8) & 7) == reg) ||
-                     ((a & 0xff00) == 0x4600 && ((a & 7) | ((a >> 4) & 8)) == reg)) break;
+            } else if (!thumb_preserves(a, b, reg)) break;
             next += width(a);
         }
     }
     return count;
 }
 
+static int is_prologue(Image *im, uint32_t pc, unsigned thumb)
+{
+    unsigned char *s = at(im, pc, 4);
+    if (!s) return 0;
+    if (thumb) return (rd16(s) & 0xff80) == 0xb580 && (rd16(s + 2) & 0xff00) == 0xaf00;
+    uint32_t w = rd32(s);
+    return (w & 0xffff4080) == 0xe92d4080 || w == 0xe92d4010; /* legacy push {r4, lr} */
+}
+
 uint32_t function_start(Image *im, uint32_t pc, unsigned thumb)
 {
     size_t i;
+    uint32_t step = thumb ? 2 : 4;
     uint32_t p, lower = pc > 8192 ? pc - 8192 : im->text;
     if (pc < im->text || pc - im->text >= im->textsize) return 0;
     if (im->nfunctions) {
@@ -105,12 +147,9 @@ uint32_t function_start(Image *im, uint32_t pc, unsigned thumb)
         return 0;
     }
     if (lower < im->text) lower = im->text;
-    for (p = pc & (thumb ? ~1u : ~3u); p >= lower; p -= thumb ? 2 : 4) {
-        unsigned char *s = at(im, p, 8);
-        if (!s) break;
-        if (!thumb && (rd32(s) & 0xffff4080) == 0xe92d4080) return p;
-        if (thumb && (rd16(s) & 0xff80) == 0xb580 && (rd16(s + 2) & 0xff00) == 0xaf00) return p;
-        if (p < (thumb ? 2u : 4u)) break;
+    for (p = pc & ~(step - 1); p >= lower; p -= step) {
+        if (is_prologue(im, p, thumb)) return p;
+        if (p < step) break;
     }
     return 0;
 }
@@ -122,13 +161,9 @@ uint32_t function_end(Image *im, uint32_t pc, unsigned thumb)
     if (!start) return 0;
     for (i = 0; i < im->nfunctions; ++i) if (im->functions[i] > start) return im->functions[i];
     if (!im->nfunctions) {
-        uint32_t p;
-        for (p = start + (thumb ? 2 : 4); p < end && p - start < 16384; p += thumb ? 2 : 4) {
-            unsigned char *s = at(im, p, 8);
-            if (!s) break;
-            if (!thumb && (rd32(s) & 0xffff4080) == 0xe92d4080) return p;
-            if (thumb && (rd16(s) & 0xff80) == 0xb580 && (rd16(s + 2) & 0xff00) == 0xaf00) return p;
-        }
+        uint32_t step = thumb ? 2 : 4;
+        for (uint32_t p = start + step; p < end && p - start < 16384; p += step)
+            if (is_prologue(im, p, thumb)) return p;
     }
     return end;
 }

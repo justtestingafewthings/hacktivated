@@ -91,7 +91,7 @@ int parse_image(Image *im)
                     s.size > vs - (s.addr - va)) goto bad;
                 if (type == 1 || type == 12 || type == 18 || s.size == 0) continue;
                 if (!within(s.offset, s.size, im->size) || s.offset < off ||
-                    s.offset - off > fs || s.size > fs - (s.offset - off)) goto bad;
+                    s.offset - off != s.addr - va || !within(s.offset - off, s.size, fs)) goto bad;
                 if (im->nsections == MAX_SECTIONS) goto bad;
                 im->sections[im->nsections++] = s;
                 if (!strcmp(s.name, "__text")) { im->text = s.addr; im->textsize = s.size; }
