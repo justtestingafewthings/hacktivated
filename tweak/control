@@ -1,0 +1,6 @@
+Package: hacktivated
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: I'm sorry, lockdownd. I'm afraid I can't do that.
+Section: System
+Depends: mobilesubstrate
