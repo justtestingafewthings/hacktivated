@@ -50,5 +50,6 @@ int patch_legacy(Image *im);
 int patch_native(Image *im);
 int patch_six(Image *im);
 int patch_mad(Image *im);
+int patch_image(Image *im);
 
 #endif

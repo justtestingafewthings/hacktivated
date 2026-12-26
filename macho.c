@@ -178,6 +178,15 @@ uint32_t cfstring(Image *im, const char *str)
     return found;
 }
 
+int patch_image(Image *im)
+{
+    int r = patch_legacy(im);
+    if (r == 0) r = patch_six(im);
+    if (r == 0) r = patch_mad(im);
+    if (r == 0) r = patch_native(im);
+    return r;
+}
+
 int add_patch(Image *im, uint32_t addr, const unsigned char *bytes, size_t size)
 {
     unsigned char *p = at(im, addr, size);
