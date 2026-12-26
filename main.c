@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 static uint32_t be32(const unsigned char *p)
@@ -13,7 +14,22 @@ static uint32_t be32(const unsigned char *p)
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
 
-static int patch_slice(unsigned char *data, size_t size, size_t base, size_t *changed, int verbose)
+static int write_all(int fd, const unsigned char *buf, size_t size)
+{
+    size_t done = 0;
+    while (done < size) {
+        size_t chunk = size - done;
+        ssize_t w;
+        if (chunk > (size_t)1 << 30) chunk = (size_t)1 << 30;
+        w = write(fd, buf + done, chunk);
+        if (w < 0) { if (errno == EINTR) continue; return 0; }
+        done += (size_t)w;
+    }
+    return 1;
+}
+
+static int patch_slice(unsigned char *data, size_t size, size_t base, size_t *changed,
+                       int verbose)
 {
     Image *im = calloc(1, sizeof(*im));
     size_t i, j;
@@ -106,27 +122,27 @@ int main(int argc, char **argv)
 {
     FILE *input, *output;
     unsigned char *data;
-    char *temporary;
     long length;
     size_t changed = 0, size;
-    int failed, fd, verbose = 0, options = 1, npaths = 0;
-    const char *paths[2];
+    int failed, verbose = 0, options = 1, npaths = 0, in_place = 0;
+    const char *paths[2], *dest;
     for (int i = 1; i < argc; i++) {
         if (options && !strcmp(argv[i], "-v")) verbose = 1;
+        else if (options && !strcmp(argv[i], "-i")) in_place = 1;
         else if (options && !strcmp(argv[i], "--")) options = 0;
-        else if (options && (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h"))) {
-            printf("Usage: %s [-v] infile outfile\nPatch a decrypted 32-bit iPhone OS 1.0 through iOS 6.1.6 lockdownd, up to A6/A6X.\n  -v  Show detailed patch discovery logs.\nExisting output files are overwritten; input file attributes are preserved.\nSigning and installation are separate. Licensed under GPLv3.\n", argv[0]);
-            return 0;
-        } else if (options && argv[i][0] == '-' && argv[i][1]) {
+        else if (options && argv[i][0] == '-' && argv[i][1]) {
             fprintf(stderr, "Unknown option: %s\n", argv[i]);
             return 1;
         } else if (npaths < 2) paths[npaths++] = argv[i];
         else {
-            fprintf(stderr, "Usage: %s [-v] infile outfile\n", argv[0]);
+            fprintf(stderr, "Usage: %s [-v] [-i] infile [outfile]\n", argv[0]);
             return 1;
         }
     }
-    if (npaths != 2) { fprintf(stderr, "Usage: %s [-v] infile outfile\n", argv[0]); return 1; }
+    if (npaths != (in_place ? 1 : 2)) {
+        fprintf(stderr, "Usage: %s [-v] [-i] infile [outfile]\n", argv[0]);
+        return 1;
+    }
     setvbuf(stdout, NULL, _IOLBF, 0);
     printf("%sReading %s...\n", verbose ? "main: " : "", paths[0]);
     input = fopen(paths[0], "rb");
@@ -136,54 +152,54 @@ int main(int argc, char **argv)
         fprintf(stderr, "Cannot read input attributes: %s\n", strerror(errno));
         fclose(input); return 1;
     }
-    if (fseek(input, 0, SEEK_END) || (length = ftell(input)) < 0 || length > 256L * 1024 * 1024 ||
-        fseek(input, 0, SEEK_SET)) {
-        fprintf(stderr, "Cannot read input size or input exceeds 256 MiB\n");
+    if (fseek(input, 0, SEEK_END) || (length = ftell(input)) < 0 || fseek(input, 0, SEEK_SET)) {
+        fprintf(stderr, "Cannot read input size\n");
         free_attributes(attributes); fclose(input); return 1;
     }
     size = (size_t)length;
-    data = malloc(size ? size : 1);
-    if (!data) { fprintf(stderr, "Out of memory\n"); free_attributes(attributes); fclose(input); return 1; }
-    failed = fread(data, 1, size, input) != size;
-    if (fclose(input)) failed = 1;
-    if (failed) { fprintf(stderr, "Cannot read input\n"); free_attributes(attributes); free(data); return 1; }
-    if (!patch_file(data, size, &changed, verbose)) { free_attributes(attributes); free(data); return 1; }
-    if (verbose) printf("%s: Writing %zu bytes to %s...\n", __func__, size, paths[1]);
-    temporary = malloc(strlen(paths[1]) + sizeof(".XXXXXX"));
-    if (!temporary) {
-        fprintf(stderr, "Out of memory\n");
-        free_attributes(attributes); free(data); return 1;
+    if (size == 0) {
+        fprintf(stderr, "Input file is empty\n");
+        free_attributes(attributes); fclose(input); return 1;
     }
-    sprintf(temporary, "%s.XXXXXX", paths[1]);
-    fd = mkstemp(temporary);
-    if (fd < 0) {
-        fprintf(stderr, "Cannot create output: %s\n", strerror(errno));
-        free(temporary); free_attributes(attributes); free(data); return 1;
+    data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fileno(input), 0);
+    if (data == MAP_FAILED) {
+        fprintf(stderr, "Cannot map input: %s\n", strerror(errno));
+        free_attributes(attributes); fclose(input); return 1;
     }
-    output = fdopen(fd, "wb");
+    if (!patch_file(data, size, &changed, verbose)) {
+        munmap(data, size); free_attributes(attributes); fclose(input); return 1;
+    }
+    fclose(input);
+    dest = in_place ? paths[0] : paths[1];
+    if (in_place && !changed) {
+        munmap(data, size); free_attributes(attributes);
+        printf("Already patched, left %s unchanged\n", dest);
+        return 0;
+    }
+    if (verbose) printf("%s: Writing %zu bytes to %s...\n", __func__, size, dest);
+    /* in_place opens the original without truncating (the patched image is the
+       same length), so the mmap of it stays valid while we write it back. */
+    output = fopen(dest, in_place ? "r+b" : "wb");
     if (!output) {
-        fprintf(stderr, "Cannot create output: %s\n", strerror(errno));
-        close(fd); remove(temporary);
-        free(temporary); free_attributes(attributes); free(data); return 1;
+        fprintf(stderr, "Cannot open output: %s\n", strerror(errno));
+        munmap(data, size); free_attributes(attributes); return 1;
     }
-    failed = fwrite(data, 1, size, output) != size;
+    failed = !write_all(fileno(output), data, size);
+    munmap(data, size);
+    if (failed) fprintf(stderr, "Cannot write output: %s\n", strerror(errno));
     if (!failed && !write_attributes(output, attributes)) {
         fprintf(stderr, "Cannot preserve input attributes: %s\n", strerror(errno));
         failed = 1;
     }
-    if (fclose(output)) failed = 1;
-    free_attributes(attributes);
-    free(data);
-    if (!failed && rename(temporary, paths[1])) {
-        fprintf(stderr, "Cannot replace output: %s\n", strerror(errno));
+    if (!failed && (fflush(output) || fsync(fileno(output)))) {
+        fprintf(stderr, "Cannot flush output: %s\n", strerror(errno));
         failed = 1;
     }
-    if (failed) {
-        remove(temporary); free(temporary);
-        fprintf(stderr, "Cannot write output\n"); return 1;
-    }
-    free(temporary);
-    if (changed) printf("Done, wrote %s\n", paths[1]);
-    else printf("Already patched, wrote unchanged output to %s\n", paths[1]);
+    if (fclose(output)) failed = 1;
+    free_attributes(attributes);
+    if (failed) return 1;
+    if (in_place) printf("Done, patched %s in place\n", dest);
+    else if (changed) printf("Done, wrote %s\n", dest);
+    else printf("Already patched, wrote unchanged output to %s\n", dest);
     return 0;
 }
