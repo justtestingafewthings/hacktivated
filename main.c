@@ -51,9 +51,10 @@ static int patch_slice(unsigned char *data, size_t size, size_t base, size_t *ch
                im->subtype == 9 ? "ARMv7" : im->subtype == 11 ? "ARMv7s" : "ARM");
         printf("Finding activation patch...\n");
     }
-    result = patch_native(im);
+    result = patch_legacy(im);
     if (result == 0) result = patch_six(im);
-    if (result == 0) result = patch_legacy(im);
+    if (result == 0) result = patch_mad(im);
+    if (result == 0) result = patch_native(im);
     if (result <= 0 || !im->npatches) {
         if (!im->error) im->error = "Unsupported lockdownd activation code";
         goto failed;

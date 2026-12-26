@@ -10,7 +10,7 @@ MACOSX_DEPLOYMENT_TARGET ?= 10.6
 export MACOSX_DEPLOYMENT_TARGET
 endif
 
-SOURCES = main.c macho.c arm.c native.c legacy.c six.c attributes.c
+SOURCES = main.c macho.c arm.c native.c legacy.c six.c mad.c attributes.c
 OBJECTS = $(SOURCES:.c=.o)
 
 .PHONY: all clean

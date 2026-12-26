@@ -49,5 +49,6 @@ int thumb_branch(Image *im, uint32_t from, uint32_t to, size_t room);
 int patch_legacy(Image *im);
 int patch_native(Image *im);
 int patch_six(Image *im);
+int patch_mad(Image *im);
 
 #endif

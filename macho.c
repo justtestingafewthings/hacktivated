@@ -115,10 +115,6 @@ int parse_image(Image *im)
         pos += len;
     }
     if (pos != end || !im->text || !at(im, im->text, im->textsize)) goto bad;
-    if (im->minos >= 0x70000) {
-        im->error = "iOS 7 and later are unsupported";
-        return 0;
-    }
     if (startssize) {
         uint32_t addr = base;
         pos = starts; end = pos + startssize;
