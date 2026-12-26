@@ -59,18 +59,18 @@ static int patch_mad_ios8(Image *im)
         return 0;
     }
     n = references(im, c, refs, MAX_REFS);
-    if (!n || n > MAX_REFS) goto bad;
+    if (!n || n > MAX_REFS) goto defer;
     for (i = 0; i < n; i++) {
         uint32_t fs;
         if (refs[i].depth) continue;
         fs = function_start(im, refs[i].addr, 1);
         if (!fs) continue;
-        if (start && start != fs) goto bad;
+        if (start && start != fs) goto defer;
         start = fs; string = refs[i].addr;
     }
-    if (!start) goto bad;
+    if (!start) goto defer;
     end = function_end(im, start, 1);
-    if (!end || end <= start || string <= start || string > end) goto bad;
+    if (!end || end <= start || string <= start || string > end) goto defer;
     report_location(im, __func__, "dealwith_activation", start);
     report_location(im, __func__, "hactivation short-circuit log", string);
     for (scan = start + 2; scan + 8 <= string; scan += 2) {          /* bl <sh> ; cmp r0,#1 ; bne */
@@ -82,10 +82,10 @@ static int patch_mad_ios8(Image *im)
         if ((rd16(p + 6) & 0xff00) != 0xd100) continue;              /* bne (T1)  */
         t = bl_target(im, scan);
         if (!t) continue;
-        if (sh && sh != t) goto bad;
+        if (sh && sh != t) goto defer;
         sh = t;
     }
-    if (!sh) goto bad;
+    if (!sh) goto defer;
     report_location(im, __func__, "should_hactivate accessor", sh);
     c = cstring(im, "handle_deactivate");
     if (!c) goto bad;
@@ -125,6 +125,9 @@ static int patch_mad_ios8(Image *im)
 bad:
     im->error = "Could not identify the iOS 8 mobactivationd hactivation short-circuit";
     return -1;
+defer:
+    verbose_log(im, "%s: Not the iOS 8 mobactivationd layout, deferring to other strategies\n", __func__);
+    return 0;
 }
 
 int patch_mad(Image *im)
